@@ -238,7 +238,9 @@ class Pipeline(object):
                     if slice:
                         slice_names = self.stack.slcs[self.stack.reference_date].slice_names
                         data_key = list(self.processing_data.keys())[0]
-                        slice_names_list = [dat[-17:] for dat in self.processing_data[data_key].keys()]
+                        # Slice name is everything from 'slice' on (works for Sentinel-1 bursts and NISAR frames)
+                        slice_names_list = ['slice' + dat.split('slice')[-1]
+                                            for dat in self.processing_data[data_key].keys() if 'slice' in dat]
                         for slice_name in slice_names_list:
                             for coor_name in [coor_name for coor_name in coor_keys if slice_name in coor_name]:
                                 coor_systems[coor_name] = self.stack.coordinates[coor_str][coor_name]

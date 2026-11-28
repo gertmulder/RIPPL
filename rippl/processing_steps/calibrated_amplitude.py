@@ -90,7 +90,12 @@ class CalibratedAmplitude(Process):  # Change this name to the one of your proce
         :return:
         """
 
-        beta_0 = 237.0    # TODO Read in from meta data files.
+        # Calibration constant of the SLC data. Sentinel-1 default is 237, sensors that deliver calibrated data (e.g.
+        # NISAR, where |slc|^2 is already beta0) store their own value in the readfile.
+        beta_0 = 237.0
+        image = self.processing_images.get('secondary_slc')
+        if isinstance(image, ImageProcessingData) and 'original' in image.readfiles.keys():
+            beta_0 = float(image.readfiles['original'].json_dict.get('Calibration_beta0_constant', beta_0))
         if self.settings['multilooked']:
             cal_amplitude = self['intensity'] / self['number_of_samples'] / beta_0 ** 2 * np.sin(np.deg2rad(self['incidence_angle']))
         else:

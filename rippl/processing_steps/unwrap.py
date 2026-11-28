@@ -17,7 +17,7 @@ from rippl.user_settings import UserSettings
 
 class Unwrap(Process):  # Change this name to the one of your processing step.
 
-    def __init__(self, data_id='', polarisation='', out_coor=[], ifg='ifg', overwrite=False):
+    def __init__(self, data_id='', polarisation='', out_coor=[], ifg='ifg', overwrite=False, filtered=False):
 
         """
         :param str data_id: Data ID of image. Only used in specific cases where the processing chain contains 2 times
@@ -26,6 +26,7 @@ class Unwrap(Process):  # Change this name to the one of your processing step.
         :param CoordinateSystem out_coor: Coordinate system of the input grids.
         :param ImageProcessingData ifg: Interferogram of a primary_slc/secondary_slc combination
         :param bool overwrite: Do we overwrite a file or not?
+        :param bool filtered: Unwrap the Goldstein filtered interferogram (see GoldsteinFilter) instead of the original
         """
 
         # Output data information
@@ -41,8 +42,12 @@ class Unwrap(Process):  # Change this name to the one of your processing step.
         # Input data information
         self.input_info = dict()
         self.input_info['image_types'] = ['ifg', 'ifg']
-        self.input_info['process_names'] = ['coherence', 'interferogram']
-        self.input_info['file_names'] = ['coherence', 'interferogram']
+        if filtered:
+            self.input_info['process_names'] = ['coherence', 'goldstein_filter']
+            self.input_info['file_names'] = ['coherence', 'interferogram_filtered']
+        else:
+            self.input_info['process_names'] = ['coherence', 'interferogram']
+            self.input_info['file_names'] = ['coherence', 'interferogram']
         self.input_info['polarisations'] = [polarisation, polarisation]
         self.input_info['data_ids'] = [data_id, data_id]
         self.input_info['coor_types'] = ['out_coor', 'out_coor']

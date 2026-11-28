@@ -67,12 +67,18 @@ class Regural2irregular(object):
             l_window_id = table_size[0] - np.round((grid_lines[valid] - line_id) // w_steps[0]).astype(np.int32)
             p_window_id = table_size[1] - np.round((grid_pixels[valid] - pixel_id) // w_steps[1]).astype(np.int32)
 
+            # Offset of the first kernel point w.r.t. floor(line/pixel). The interpolation tables of the even sized
+            # kernels contain the weights for the points floor - (n/2 - 1) ... floor + n/2, e.g. for the 4 point cubic
+            # kernel the points floor - 1, floor, floor + 1 and floor + 2. Odd sized (custom) kernels are centered.
+            first_line_offset = -(window_size[0] // 2 - 1) if window_size[0] % 2 == 0 else -(window_size[0] // 2)
+            first_pixel_offset = -(window_size[1] // 2 - 1) if window_size[1] % 2 == 0 else -(window_size[1] // 2)
+
             # Check wether the pixels are far enough from the border of the image. Otherwise, interpolation kernel cannot
             # Be applied. Missing pixels will be filled with zeros.
-            half_w_line = window_size[0] // 2
-            half_w_pixel = window_size[1] // 2
-            valid_vals = (((line_id - half_w_line) >= 0) * ((line_id + half_w_line) < orig_grid.shape[0]) *
-                          ((pixel_id - half_w_pixel) >= 0) * ((pixel_id + half_w_pixel) < orig_grid.shape[1]))
+            valid_vals = (((line_id + first_line_offset) >= 0) *
+                          ((line_id + first_line_offset + window_size[0] - 1) < orig_grid.shape[0]) *
+                          ((pixel_id + first_pixel_offset) >= 0) *
+                          ((pixel_id + first_pixel_offset + window_size[1] - 1) < orig_grid.shape[1]))
 
             # Pre-assign the final values of this step.
             out_vals = np.zeros(len(l_window_id)).astype(orig_grid.dtype)
@@ -84,8 +90,8 @@ class Regural2irregular(object):
                     weights = window[l_window_id, p_window_id, i, j]
 
                     # Find the original grid values and add to the out values, applying the weights.
-                    i_im = i - half_w_line
-                    j_im = j - half_w_pixel
+                    i_im = i + first_line_offset
+                    j_im = j + first_pixel_offset
                     out_vals[valid_vals] += orig_grid[line_id[valid_vals] + i_im, pixel_id[valid_vals] + j_im] * weights[valid_vals]
 
             # Finally assign the grid to the outgoing grid
@@ -117,11 +123,11 @@ class Regural2irregular(object):
         ra_coor = np.arange(table_size[1] + 1).astype('float32') / table_size[1]
 
         if w_type == 'nearest_neighbour':
-            d_az = np.vstack((1 - np.round(az_coor), np.round(az_coor)))
-            d_ra = np.vstack((1 - np.round(ra_coor), np.round(ra_coor)))
+            d_az = np.vstack((np.round(az_coor), 1 - np.round(az_coor)))
+            d_ra = np.vstack((np.round(ra_coor), 1 - np.round(ra_coor)))
         elif w_type == 'linear':
             d_az = np.vstack((az_coor, 1 - az_coor))
-            d_ra = np.vstack((az_coor, 1 - az_coor))
+            d_ra = np.vstack((ra_coor, 1 - ra_coor))
         elif w_type == '4p_cubic':
             a = -1.0
             az_coor_2 = az_coor + 1

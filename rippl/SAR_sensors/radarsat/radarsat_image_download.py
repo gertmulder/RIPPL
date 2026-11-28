@@ -46,12 +46,26 @@ rs2.radarsat_download_FTP()
 class SDPDownloader(object):
     """Download one RADARSAT-2 SLC asset over HTTPS (same pattern as ASF/ESA)."""
 
-    def __init__(self, username, password, verify_checksum=True):
+    def __init__(self, username, password, verify_checksum=True, max_attempts=5):
         self.username = username
         self.password = password
         self.verify_checksum = verify_checksum
+        self.max_attempts = max_attempts
 
     def __call__(self, download_data):
+        # The Satellietdataportaal server does not support resuming downloads (no HTTP range requests), and can stall
+        # for large files. Therefore, the download is restarted a number of times after a timeout or broken connection.
+        for attempt in range(1, self.max_attempts + 1):
+            try:
+                return self.download(download_data)
+            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout,
+                    requests.exceptions.ChunkedEncodingError) as e:
+                if attempt == self.max_attempts:
+                    raise
+                logging.warning('Download of %s failed (attempt %s of %s): %s. Restarting download.',
+                                download_data[0], attempt, self.max_attempts, e)
+
+    def download(self, download_data):
         product_name, asset_key, href, checksum, file_path, pos = download_data
         if not href:
             logging.error('No download URL for %s / %s', product_name, asset_key)

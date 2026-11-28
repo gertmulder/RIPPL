@@ -228,6 +228,12 @@ class Process():
         if out_coor == in_coor:
             in_coor = ''
 
+        # Processes without output files (e.g. offset tracking, which stores its results in the .json file) are finished
+        # when the process is stored in the metadata of the image.
+        if len(file_types) == 0:
+            exists = out_processing_image.check_process_exist(process_name, out_coor, in_coor, data_id, polarisation)[0]
+            return (exists, exists)
+
         for file_type in file_types:
             image = out_processing_image.processing_image_data_exists(process_name, out_coor, in_coor, data_id, polarisation,
                                                                       file_type, data=True, message=False)

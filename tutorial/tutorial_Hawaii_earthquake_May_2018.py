@@ -150,6 +150,22 @@ between different pixels. Often this shift is split in two contributions:
 In our processing these two corrections are done in one go.
 """
 
+"""
+The geometric coregistration is based on the precise orbits and the DEM. Remaining offsets between the images (e.g. due
+to timing errors or the ionosphere, which is much smaller for C-band than for L-band) are measured with offset tracking:
+the amplitudes of windows of 64 x 64 pixels are cross correlated, using the geometric coregistration as a first guess.
+The shifts of all windows are stored in the .json files of the secondary images. A model is fitted through these shifts
+and added to the geometric coregistration during resampling.
+
+The model is fitted for every burst separately. A Sentinel-1 burst is only about 1500 lines long, so we use a dense grid
+of windows (every 128 lines/pixels) and a constant shift per burst (degree=0). A plane (degree=1) would be poorly
+constrained in azimuth direction with only a few rows of windows per burst.
+"""
+
+s1_processing.estimate_offsets(polarisation=polarisation, window_size=(64, 64), search_range=(8, 8),
+                               window_spacing=(128, 128))
+s1_processing.fit_offset_model(degree=0)
+
 # Next step applies resampling and phase correction in one step.
 # Polarisation
 s1_processing.coregister_resample(polarisation=polarisation)
@@ -164,17 +180,18 @@ is given in dB.
 """
 
 # Resolution of output georeferenced grid
-dlat = 0.001
-dlon = 0.001
+# 0.00025 degrees is about 25 meters (27 m in latitude, 26 m in longitude at 19 degrees North)
+dlat = 0.00025
+dlon = 0.00025
 
 # The actual creation of the calibrated amplitude images
-s1_processing.create_ml_coordinates(name='geographic_100m', coor_type='geographic', dlat=dlat, dlon=dlon, buffer=dem_buffer, rounding=dem_rounding, min_height=min_height, max_height=max_height)
+s1_processing.create_ml_coordinates(name='geographic_25m', coor_type='geographic', dlat=dlat, dlon=dlon, buffer=dem_buffer, rounding=dem_rounding, min_height=min_height, max_height=max_height)
 # To calculate the calibrated amplitudes we need the incidence angle.
-s1_processing.geocode_calc_geometry_multilooked(ml_name='geographic_100m')
-s1_processing.calc_calibrated_amplitude(polarisation=polarisation, ml_name='geographic_100m')
+s1_processing.geocode_calc_geometry_multilooked(ml_name='geographic_25m')
+s1_processing.calc_calibrated_amplitude(polarisation=polarisation, ml_name='geographic_25m')
 
 # Create the output tiffs
-s1_processing.create_output_geotiffs('calibrated_amplitude', ml_name='geographic_100m')
+s1_processing.create_output_geotiffs('calibrated_amplitude', ml_name='geographic_25m')
 
 """
 We can do the same thing using a projected grid with distances in meters. In this case we use the oblique mercator
@@ -184,17 +201,17 @@ range directions.
 """
 
 # Resolution of output georeferenced grid
-dy = 100
-dx = 100
+dy = 25
+dx = 25
 
 # The actual creation of the calibrated amplitude images
-s1_processing.create_ml_coordinates(name='mercator_100m', coor_type='projection', oblique_mercator=True, dx=dx, dy=dy, buffer=dem_buffer, rounding=dem_rounding, min_height=min_height, max_height=max_height, overwrite=True)
+s1_processing.create_ml_coordinates(name='mercator_25m', coor_type='projection', oblique_mercator=True, dx=dx, dy=dy, buffer=dem_buffer, rounding=dem_rounding, min_height=min_height, max_height=max_height, overwrite=True)
 # To calculate the calibrated amplitudes we need the incidence angle.
-s1_processing.geocode_calc_geometry_multilooked(ml_name='mercator_100m')
-s1_processing.calc_calibrated_amplitude(polarisation=polarisation, ml_name='mercator_100m')
+s1_processing.geocode_calc_geometry_multilooked(ml_name='mercator_25m')
+s1_processing.calc_calibrated_amplitude(polarisation=polarisation, ml_name='mercator_25m')
 
 # Create the output geotiff files
-s1_processing.create_output_geotiffs('calibrated_amplitude', ml_name='mercator_100m')
+s1_processing.create_output_geotiffs('calibrated_amplitude', ml_name='mercator_25m')
 
 """
 After moasicing we can create the interferogram between the different images. This image is also multilooked and 
@@ -208,28 +225,45 @@ Using the same multilooking grid also a coherence grid is created, which indicat
 s1_processing.create_interferogram_network(max_temporal_baseline=30)
 
 # Create interferograms and coherence
-s1_processing.calc_interferogram_coherence(polarisation=polarisation, ml_name='mercator_100m')
-s1_processing.calc_interferogram_coherence(polarisation=polarisation, ml_name='geographic_100m')
+s1_processing.calc_interferogram_coherence(polarisation=polarisation, ml_name='mercator_25m')
+s1_processing.calc_interferogram_coherence(polarisation=polarisation, ml_name='geographic_25m')
 
 # Create output geotiffs
-s1_processing.create_output_geotiffs('coherence', ml_name='mercator_100m')
-s1_processing.create_output_geotiffs('interferogram', ml_name='mercator_100m')
-s1_processing.create_output_geotiffs('coherence', ml_name='geographic_100m')
-s1_processing.create_output_geotiffs('interferogram', ml_name='geographic_100m')
+s1_processing.create_output_geotiffs('coherence', ml_name='mercator_25m')
+s1_processing.create_output_geotiffs('interferogram', ml_name='mercator_25m')
+s1_processing.create_output_geotiffs('coherence', ml_name='geographic_25m')
+s1_processing.create_output_geotiffs('interferogram', ml_name='geographic_25m')
+
+"""
+At 25 meter resolution the interferogram contains quite some phase noise, especially in areas with a lower coherence.
+To get clearer fringes and a more reliable unwrapping we apply a Goldstein filter. The interferogram is divided in
+overlapping windows (32 x 32 pixels, every 8 pixels) and the spectrum of every window is weighted with its own smoothed
+amplitude spectrum to the power alpha. This amplifies the dominant fringe pattern compared to the noise. alpha = 0 means
+no filtering, alpha = 1 strong filtering. With coherence_adaptive=True alpha is set to 1 - coherence for every window.
+
+The filtered interferograms are exported as geotiffs to the goldstein_filter folder of the output products (band 1
+amplitude, band 2 phase). Use the filtered phase for visualisation and unwrapping only, the filter changes the noise
+statistics of the phase.
+"""
+
+for ml_name in ['mercator_25m', 'geographic_25m']:
+    s1_processing.filter_interferogram(polarisation=polarisation, ml_name=ml_name, alpha=0.5, window_size=32, step=8,
+                                       export_geotiff=True)
 
 """
 To go to absolute differences the data is therefore unwrapped. The result of this is given in the unwrapped geotiff.
-For the unwrapping we use the program snaphu. With a resolution of 100 meters the unwrapping can take quite some time.
-If you want to speed up the unwrapping you could go for larger grid cells.
+For the unwrapping we use the program snaphu, using the Goldstein filtered interferogram (filtered=True). With a
+resolution of 25 meters the unwrapping can take a long time (several hours for the full area). If you want to speed up
+the unwrapping you could go for larger grid cells or a smaller area.
 """
 
 # To do unwrapping we use the program Snaphu. For high resolution images this can take a very long time.
 # Therefore, we change the resolution, to create a higher number of looks and more stable
 # interferometric phase signal.
 
-# Unwrapping is only done for one coordinate system as it takes more time (approx 60 minutes)
-s1_processing.unwrap(polarisation, ml_name='mercator_100m')
-s1_processing.create_output_geotiffs('unwrap', ml_name='mercator_100m')
+# Unwrapping is only done for one coordinate system as it takes more time
+s1_processing.unwrap(polarisation, ml_name='mercator_25m', filtered=True)
+s1_processing.create_output_geotiffs('unwrap', ml_name='mercator_25m')
 
 """
 Finally, we can create images of the results, which do not need GIS software and can be used in reports or articles.
@@ -239,7 +273,7 @@ Finally, we can create images of the results, which do not need GIS software and
 # amplitude
 
 # Create images using cartopy
-for ml_name in ['mercator_100m', 'geographic_100m']:
+for ml_name in ['mercator_25m', 'geographic_25m']:
     s1_processing.plot_figures(process_name='calibrated_amplitude', variable_name='calibrated_amplitude_db',
                                margins=-0.25, ml_name=ml_name, cmap='Greys_r',
                                title='Calibrated Amplitude', cbar_title='dB')
@@ -258,12 +292,12 @@ for ml_name in ['mercator_100m', 'geographic_100m']:
     s1_processing.plot_figures(process_name='interferogram', variable_name='interferogram',
                                margins=-0.25, ml_name=ml_name, cmap='jet',
                                title='Interferogram', cbar_title='radians', remove_sea=True)
-    s1_processing.plot_figures(process_name='interferogram', variable_name='interferogram',
+    s1_processing.plot_figures(process_name='goldstein_filter', variable_name='interferogram_filtered',
                                margins=-0.25, ml_name=ml_name, cmap='jet',
-                               title='Interferogram', cbar_title='radians', remove_sea=True)
+                               title='Goldstein filtered interferogram', cbar_title='radians', remove_sea=True)
 
 s1_processing.plot_figures(process_name='unwrap', variable_name='unwrapped',
-                           margins=-0.25, ml_name='mercator_100m', cmap='jet',
+                           margins=-0.25, ml_name='mercator_25m', cmap='jet',
                            title='Unwrapped interferogram', cbar_title='meter', remove_sea=True,
                            factor=-0.0554657 / (np.pi * 2) / 2, min_max_mask=True, plot_mask=False,
                            dB_lims=[-18, 10], coh_lims=[0.2, 1], quantiles=[0.02, 0.98])

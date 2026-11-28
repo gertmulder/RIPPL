@@ -204,7 +204,8 @@ class PlotData(object):
         # Coordinates of projections will be calculated using pyproj library.
 
         coor = copy.deepcopy(self.coordinates)
-        coor.shape = coor.shape + np.array([1, 1])
+        # The plotted data is subsampled with self.interval, pcolormesh needs one more cell edge than data values.
+        coor.shape = (np.ceil(np.array(coor.shape) / self.interval).astype(int) + 1) * self.interval
 
         if coor.grid_type == 'geographic':
             coor.lat0 = coor.lat0 - coor.dlat * self.interval / 2
@@ -214,8 +215,8 @@ class PlotData(object):
         elif self.coordinates.grid_type == 'projection':
             coor.y0 = coor.y0 - coor.dy * self.interval / 2
             coor.x0 = coor.x0 - coor.dx * self.interval / 2
-            x, y = self.coordinates.create_xy_grid(self.interval, self.interval)
-            self.lats, self.lons = self.coordinates.proj2ell(x, y)
+            x, y = coor.create_xy_grid(self.interval, self.interval)
+            self.lats, self.lons = coor.proj2ell(x, y)
 
         elif self.coordinates.grid_type == 'radar_coordinates':
             if isinstance(self.lat_in, ImageData) and isinstance(self.lon_in, ImageData):

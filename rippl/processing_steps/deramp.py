@@ -156,6 +156,11 @@ class Deramp(Process):  # Change this name to the one of your processing step.
         :rtype: np.ndarray
         """
 
+        # Stripmap sensors without antenna steering (e.g. NISAR, RADARSAT-2) can have a large Doppler centroid. For these the
+        # readfile asks for demodulation, which shifts the azimuth spectrum to baseband before resampling.
+        if readfile.json_dict.get('Doppler_demodulation', False):
+            demodulation = True
+
         interp_orbit = OrbitInterpolate(orbit)
         interp_orbit.fit_orbit_spline()
         if readfile.orig_az_first_pix_time == 0:

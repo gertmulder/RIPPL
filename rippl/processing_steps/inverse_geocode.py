@@ -85,6 +85,10 @@ class InverseGeocode(Process):  # Change this name to the one of your processing
         self.settings['in_coor']['rounding'] = rounding
         self.settings['in_coor']['min_height'] = min_height
         self.settings['in_coor']['max_height'] = max_height
+        # The DEM is the output grid of this step. The chunk of the DEM grid is calculated with the out_coor settings,
+        # so these should contain the same buffer and terrain heights as ResampleDem uses for its input DEM. Otherwise
+        # the DEM chunks of both steps do not match in mountainous areas.
+        self.settings['out_coor'] = dict(self.settings['in_coor'])
 
     def process_calculations(self):
         """

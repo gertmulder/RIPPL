@@ -712,8 +712,8 @@ class CoordinateSystem():
             logging.info('xy grid can only be created for a projection')
             return
 
-        y_vals = self.y0 + np.arange(self.shape[0]) * self.dy + self.first_line * self.dy
-        x_vals = self.x0 + np.arange(self.shape[1]) * self.dx + self.first_pixel * self.dx
+        y_vals = self.y0 + np.arange(0, self.shape[0], y_interval) * self.dy + self.first_line * self.dy
+        x_vals = self.x0 + np.arange(0, self.shape[1], x_interval) * self.dx + self.first_pixel * self.dx
 
         x, y = np.meshgrid(x_vals, y_vals)
 
@@ -725,8 +725,8 @@ class CoordinateSystem():
             logging.info('lat/lon grid can only be created for a geographic coordinate system')
             return
 
-        lat_vals = self.lat0 + np.arange(self.shape[0]) * self.dlat + self.first_line * self.dlat
-        lon_vals = self.lon0 + np.arange(self.shape[1]) * self.dlon + self.first_pixel * self.dlon
+        lat_vals = self.lat0 + np.arange(0, self.shape[0], lat_interval) * self.dlat + self.first_line * self.dlat
+        lon_vals = self.lon0 + np.arange(0, self.shape[1], lon_interval) * self.dlon + self.first_pixel * self.dlon
 
         lon, lat = np.meshgrid(lon_vals, lat_vals)
 

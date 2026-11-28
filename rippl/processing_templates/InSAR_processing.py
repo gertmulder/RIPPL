@@ -1,6 +1,9 @@
 
 import numpy as np
 import logging
+import os
+import json
+from collections import OrderedDict
 
 # Metadata general processing
 from rippl.meta_data.image_data import ImageData
@@ -11,6 +14,8 @@ from rippl.pipeline import Pipeline
 
 # SAR data sources
 from rippl.SAR_sensors.sentinel.sentinel_create_stack import SentinelStack
+from rippl.SAR_sensors.nisar.nisar_create_stack import NisarStack
+from rippl.SAR_sensors.radarsat.radarsat_create_stack import RadarsatStack
 
 # Processing steps in SAR processing
 from rippl.processing_steps.resample import Resample
@@ -32,14 +37,17 @@ from rippl.processing_steps.earth_topo_phase import EarthTopoPhase
 from rippl.processing_steps.grid_transform import GridTransform
 from rippl.processing_steps.unwrap import Unwrap
 from rippl.processing_steps.multilook import Multilook
+from rippl.processing_steps.offset_tracking import OffsetTracking, OffsetModel
+from rippl.processing_steps.goldstein_filter import GoldsteinFilter
 
 
-class InSAR_Processing(SentinelStack, Stack):
+class InSAR_Processing(SentinelStack, NisarStack, RadarsatStack, Stack):
 
     def __init__(self, processes=6, stack_folder='', stack_name='', sensor='sentinel-1'):
         """
-        Initialize the general S1 processing chain.
+        Initialize the general InSAR processing chain.
 
+        :param str sensor: 'sentinel-1', 'nisar' or 'radarsat-2'
         """
 
         self.processes = processes
@@ -47,6 +55,10 @@ class InSAR_Processing(SentinelStack, Stack):
 
         if sensor == 'sentinel-1':
             SentinelStack.__init__(self, data_stack_folder=stack_folder, data_stack_name=stack_name)
+        elif sensor == 'nisar':
+            NisarStack.__init__(self, data_stack_folder=stack_folder, data_stack_name=stack_name)
+        elif sensor == 'radarsat-2':
+            RadarsatStack.__init__(self, data_stack_folder=stack_folder, data_stack_name=stack_name)
         else:
             Stack.__init__(self, data_stack_folder=stack_folder, data_stack_name=stack_name)
 
@@ -174,6 +186,107 @@ class InSAR_Processing(SentinelStack, Stack):
                                                                heading=False, off_nadir_angle=False, azimuth_angle=False, incidence_angle=True), True)
         geocode_pipeline()
 
+    def estimate_offsets(self, polarisation, window_size=(64, 64), search_range=(8, 8), window_spacing=(256, 256),
+                         chunk_orientation='lines', only_DEM=False):
+        """
+        Measure the offsets between the secondary images and the reference image with offset tracking (amplitude cross
+        correlation), using the geometric coregistration as first guess. The windows and their shifts are stored per
+        processing block in the .json file of the secondary slices (process offset_tracking). Use fit_offset_model
+        afterwards to create the offset model that is used by coregister_resample.
+
+        This is needed for L-band sensors like NISAR, where ionospheric delays cause shifts of a fraction of a pixel up
+        to several pixels, which decorrelate the interferograms if they are not corrected.
+
+        :param polarisation: polarisation used for the cross correlation
+        :param tuple window_size: size of the correlation windows (lines, pixels)
+        :param tuple search_range: maximum shift w.r.t. the geometric coregistration (lines, pixels)
+        :param tuple window_spacing: distance between the windows (lines, pixels)
+        """
+
+        if isinstance(polarisation, list):
+            polarisation = polarisation[0]
+
+        offset_pipeline = Pipeline(pixel_no=5000000, processes=self.processes, chunk_orientation=chunk_orientation,
+                                   processing_type='secondary_slc', image_type='slice', stack=self)
+        # The offsets are always measured w.r.t. the pure geometric coregistration, so without an earlier offset model.
+        offset_pipeline.add_processing_step(GeometricCoregistration(out_coor='reference_slc', in_coor='secondary_slc',
+                                                                    reference_slc='reference_slc',
+                                                                    secondary_slc='secondary_slc', only_DEM=only_DEM,
+                                                                    use_offset_model=False), False)
+        offset_pipeline.add_processing_step(OffsetTracking(polarisation=polarisation, out_coor='reference_slc',
+                                                           in_coor='secondary_slc', reference_slc='reference_slc',
+                                                           secondary_slc='secondary_slc', window_size=window_size,
+                                                           search_range=search_range, window_spacing=window_spacing),
+                                            True)
+        offset_pipeline()
+
+        # The geometric coregistration of this pipeline is not saved to disk, but its metadata is written to the .json
+        # files. Remove it, so coregister_resample creates a new one, and reload the metadata including the offsets.
+        self.remove_unsaved_processes('geometric_coregistration')
+        self.reload_stack()
+
+    def remove_unsaved_processes(self, process_name):
+        """ Remove processes of the secondary slices from the .json files if their output files are not on disk. """
+        images = self.get_processing_data('secondary_slc', slice=True)[0]['secondary_slc']
+        for slice in images.values():
+            with open(slice.json_path) as f:
+                json_dict = json.load(f, object_pairs_hook=OrderedDict)
+            processes = json_dict.get('processes', {}).get(process_name, {})
+            removed = [process_id for process_id, process in processes.items()
+                       if not all(os.path.exists(os.path.join(slice.folder, output['file_name']))
+                                  for output in process['output_files'].values())]
+            for process_id in removed:
+                processes.pop(process_id)
+                for key in ['processes']:
+                    ids = json_dict.get('process_control', {}).get(key, {}).get(process_name, [])
+                    if process_id in ids:
+                        ids.remove(process_id)
+            if removed:
+                with open(slice.json_path, 'w') as f:
+                    json.dump(json_dict, f, indent=3)
+
+    def fit_offset_model(self, degree=1, min_correlation=0.2, outlier_threshold=3.0):
+        """
+        Fit a polynomial offset model through the offsets measured by estimate_offsets, for every secondary slice. The
+        model is stored in the readfile of the secondary slice ('Offset_model') and used by the geometric
+        coregistration in coregister_resample.
+
+        :param int degree: degree of the polynomial in reference line/pixel (0 = constant, 1 = plane, 2 = quadratic)
+        :param float min_correlation: minimum correlation of the windows used
+        :param float outlier_threshold: outlier rejection in number of (robust) standard deviations
+        :return: dict with the models per secondary slice
+        """
+
+        models = dict()
+        self.reload_stack()
+        images = self.get_processing_data('secondary_slc', slice=True)[0]['secondary_slc']
+        for key, slice in images.items():
+            offsets = []
+            for process in slice.processes.get('offset_tracking', {}).values():
+                for block_offsets in process.settings.get('offsets', {}).values():
+                    offsets.extend(block_offsets)
+            if not offsets:
+                logging.info('No offsets found for ' + key + '. Run estimate_offsets first.')
+                continue
+
+            model = OffsetModel.fit(offsets, degree=degree, min_correlation=min_correlation,
+                                    outlier_threshold=outlier_threshold)
+            if model is None:
+                logging.warning('Not enough reliable offset windows to fit an offset model for ' + key)
+                continue
+            logging.info('Offset model %s: mean shift %.3f lines, %.3f pixels, residual std %.3f / %.3f, %d of %d '
+                         'windows used', key, model['mean_shift_line'], model['mean_shift_pixel'],
+                         model['residual_std_line'], model['residual_std_pixel'], model['number_of_used_windows'],
+                         model['number_of_windows'])
+
+            # Store the model in the readfile of the slice
+            slice.readfiles['original'].json_dict['Offset_model'] = model
+            slice.save_json(json_path=slice.json_path)
+            models[key] = model
+
+        self.reload_stack()
+        return models
+
     def coregister_resample(self, polarisation, chunk_orientation='lines', only_DEM=False):
         """
         Coregistration and resampling based on topography only.
@@ -230,14 +343,24 @@ class InSAR_Processing(SentinelStack, Stack):
             for slice_key in list(images['reference_slc'].keys()):
                 coor = coors['reference_slc'][slice_key]
                 slice = images['reference_slc'][slice_key]
+                # Data type of the original crop (complex_int for Sentinel-1, complex_short for NISAR)
+                crop_dtype = self.crop_data_type(slice, pol)
                 resample_reference = ResampleRadarGrid(out_coor=coor, in_coor=coor,
                                                        secondary_slc=slice, polarisation=pol, overwrite=True)
-                resample_reference.fake_processing(output_file_name='crop', output_file_type='complex_int')
+                resample_reference.fake_processing(output_file_name='crop', output_file_type=crop_dtype)
                 reramp_reference = Reramp(out_coor=coor, secondary_slc=slice, polarisation=pol, overwrite=True)
-                reramp_reference.fake_processing(output_file_name='crop', output_file_type='complex_int')
+                reramp_reference.fake_processing(output_file_name='crop', output_file_type=crop_dtype)
                 phase_correction_reference = EarthTopoPhase(out_coor=coor, secondary_slc=slice,
                                                             polarisation=pol, overwrite=True)
-                phase_correction_reference.fake_processing(output_file_name='crop', output_file_type='complex_int')
+                phase_correction_reference.fake_processing(output_file_name='crop', output_file_type=crop_dtype)
+
+    @staticmethod
+    def crop_data_type(slice, polarisation):
+        """ Data type of the crop of a slice for a polarisation. Defaults to complex_int (Sentinel-1). """
+        for process_id, process in slice.processes.get('crop', {}).items():
+            if process.polarisation == polarisation and 'crop' in process.images.keys():
+                return process.images['crop'].dtype
+        return 'complex_int'
 
     def calc_calibrated_amplitude(self, polarisation, ml_name, C2=False, pix_sar=15000000):
         """
@@ -344,11 +467,45 @@ class InSAR_Processing(SentinelStack, Stack):
                           primary_slc='primary_slc', ifg='ifg'), True)
         create_ml_coherence()
 
-    def unwrap(self, polarisation, ml_name, chunk_orientation='lines'):
+    def filter_interferogram(self, polarisation, ml_name, alpha=0.5, window_size=32, step=8, spectrum_smoothing=3,
+                             coherence_adaptive=False, export_geotiff=True):
+        """
+        Apply a Goldstein filter to the multilooked interferograms, to get clearer fringes and a more reliable
+        unwrapping. The output is stored as process 'goldstein_filter', file 'interferogram_filtered'.
+
+        :param polarisation: polarisation(s) of the interferograms
+        :param str ml_name: name of the multilooked grid of the interferograms (see calc_interferogram_coherence)
+        :param float alpha: filter strength between 0 (no filter) and 1 (strong filter)
+        :param int window_size: size of the filter windows in pixels
+        :param int step: distance between the windows in pixels
+        :param int spectrum_smoothing: boxcar size used to smooth the amplitude spectrum
+        :param bool coherence_adaptive: filter strength alpha = 1 - coherence (needs the coherence images)
+        :param bool export_geotiff: export the filtered interferograms as geotiff (band 1 amplitude, band 2 phase) to
+                    the <stack>_output_products/goldstein_filter folder
+        """
+        if isinstance(polarisation, str):
+            polarisation = [polarisation]
+
+        self.reload_stack()
+        # The filter windows overlap, so the full image is processed at once (no chunks).
+        filter_pipeline = Pipeline(pixel_no=0, processes=self.processes, processing_type='ifg', image_type='full',
+                                   stack=self)
+        for pol in polarisation:
+            filter_pipeline.add_processing_step(
+                GoldsteinFilter(polarisation=pol, out_coor=ml_name, ifg='ifg', alpha=alpha, window_size=window_size,
+                                step=step, spectrum_smoothing=spectrum_smoothing,
+                                coherence_adaptive=coherence_adaptive), True)
+        filter_pipeline()
+
+        if export_geotiff:
+            self.create_output_geotiffs('goldstein_filter', 'interferogram_filtered', ml_name=ml_name)
+
+    def unwrap(self, polarisation, ml_name, chunk_orientation='lines', filtered=False):
         """
         Create the unwrapped interferograms.
 
         :param polarisation:
+        :param bool filtered: unwrap the Goldstein filtered interferogram (run filter_interferogram first)
         :return:
         """
         if isinstance(polarisation, str):
@@ -359,7 +516,7 @@ class InSAR_Processing(SentinelStack, Stack):
                                        processing_type='ifg', image_type='full', stack=self)
         for pol in polarisation:
             create_unwrapped_image.add_processing_step(
-                Unwrap(polarisation=pol, out_coor=ml_name, ifg='ifg'), True)
+                Unwrap(polarisation=pol, out_coor=ml_name, ifg='ifg', filtered=filtered), True)
         create_unwrapped_image()
 
     def geocode_calc_geometry_multilooked(self, ml_name='', dem_type='SRTM1', chunk_orientation='chunks',

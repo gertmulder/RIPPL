@@ -330,8 +330,9 @@ class ImageData():
             # logging.info('Requested dataset does not overlap with data in memory. Data cannot be loaded from memory.')
             return False
 
-        dat_s_lin = self.memory['meta']['s_lin'] - s_lin
-        dat_s_pix = self.memory['meta']['s_pix'] - s_pix
+        # Offset of the requested window within the data in memory (check_overlapping makes sure it is >= 0)
+        dat_s_lin = s_lin - self.memory['meta']['s_lin']
+        dat_s_pix = s_pix - self.memory['meta']['s_pix']
 
         self.memory['data'] = self.memory['data'][dat_s_lin:dat_s_lin + shape[0],
                                       dat_s_pix:dat_s_pix + shape[1]]

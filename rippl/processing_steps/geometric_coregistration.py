@@ -4,6 +4,7 @@
 
 # Try to do all calculations using numpy functions.
 import numpy as np
+from rippl.processing_steps.offset_tracking import OffsetModel
 
 # Import the parent class Process for processing steps.
 from rippl.meta_data.process import Process
@@ -15,7 +16,8 @@ class GeometricCoregistration(Process):  # Change this name to the one of your p
 
     def __init__(self, data_id='', in_coor=[], out_coor=[], dem_type='SRTM1',
                  in_image_types=[], in_processes=[], in_file_types=[], in_data_ids=[], only_DEM=False,
-                 secondary_slc='secondary_slc', reference_slc='reference_slc', overwrite=False, coreg_crop=True):
+                 secondary_slc='secondary_slc', reference_slc='reference_slc', overwrite=False, coreg_crop=True,
+                 use_offset_model=True):
 
         """
         :param str data_id: Data ID of image. Only used in specific cases where the processing chain contains 2 times
@@ -31,6 +33,8 @@ class GeometricCoregistration(Process):  # Change this name to the one of your p
 
         :param ImageProcessingData secondary_slc: Secondary image, used as the default for input and output for processing.
         :param ImageProcessingData reference_slc: Image used to coregister the secondary_slc image for resampline etc.
+        :param bool use_offset_model: Add the offset model from offset tracking (stored in the readfile of the
+                    secondary image as 'Offset_model', see OffsetTracking/OffsetModel) to the geometric coregistration.
         """
 
         # Output data information
@@ -78,6 +82,7 @@ class GeometricCoregistration(Process):  # Change this name to the one of your p
         self.overwrite = overwrite
         self.settings = dict()
         self.settings['coreg_crop'] = coreg_crop
+        self.settings['use_offset_model'] = use_offset_model
         self.settings['only_DEM'] = only_DEM
 
     def process_calculations(self):
@@ -115,3 +120,13 @@ class GeometricCoregistration(Process):  # Change this name to the one of your p
 
         self['coreg_lines'] = np.reshape(lines, self.coordinate_systems['out_coor_chunk'].shape)
         self['coreg_pixels'] = np.reshape(pixels, self.coordinate_systems['out_coor_chunk'].shape)
+
+        # Correct the geometric coregistration with the offsets measured by offset tracking.
+        readfile_json = self.processing_images['secondary_slc'].readfiles['original'].json_dict
+        if self.settings['use_offset_model'] and readfile_json.get('Offset_model'):
+            out_chunk = self.coordinate_systems['out_coor_chunk']
+            out_chunk.create_radar_lines()
+            ref_lines, ref_pixels = np.meshgrid(out_chunk.ml_lines, out_chunk.ml_pixels, indexing='ij')
+            shift_lines, shift_pixels = OffsetModel.evaluate(readfile_json['Offset_model'], ref_lines, ref_pixels)
+            self['coreg_lines'] = self['coreg_lines'] + shift_lines
+            self['coreg_pixels'] = self['coreg_pixels'] + shift_pixels

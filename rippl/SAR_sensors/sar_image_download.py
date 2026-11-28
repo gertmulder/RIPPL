@@ -435,9 +435,9 @@ class DownloadSar(object):
 
     @staticmethod
     def ensure_database_path(database_folder, sensor_prefix, date, track, polarisation,
-                             direction, type_name, product_name):
+                             direction, type_name, product_name, extension='.zip'):
         """
-        Create `<database>/<prefix>_<asc|dsc>_tXXX/<type>_<pol>/<YYYYMMDD>/<product>.zip`.
+        Create `<database>/<prefix>_<asc|dsc>_tXXX/<type>_<pol>/<YYYYMMDD>/<product><extension>`.
         """
         direction = DownloadSar.direction_short(direction)
         track_str = str(track).zfill(3) if track not in (None, '') else '000'
@@ -455,6 +455,6 @@ class DownloadSar(object):
         if not os.path.exists(date_folder):
             os.mkdir(date_folder)
 
-        if not product_name.endswith('.zip'):
-            product_name = product_name + '.zip'
+        if not product_name.endswith(extension):
+            product_name = product_name + extension
         return os.path.join(date_folder, product_name)
