@@ -3,6 +3,7 @@ import os
 import inspect
 import base64
 import urllib
+import shutil
 import subprocess
 from http.cookiejar import CookieJar
 import logging
@@ -197,6 +198,7 @@ class UserSettings(object):
             return False
         # Set enabled
         self.settings['accounts']['CDS']['enabled'] = True
+        return True
 
     def add_satellietdataportaal_settings(self, username, password):
         """
@@ -243,9 +245,9 @@ class UserSettings(object):
         if not dem_path_names:
             dem_path_names = ['srtm', 'tdx', 'opentopography']
 
-        sar_names = ['Sentinel-1', 'TerraSAR-X', 'RADARSAT-2']
+        sar_names = ['Sentinel-1', 'TerraSAR-X', 'RADARSAT-2', 'NISAR']
         if not sar_path_names:
-            sar_path_names = ['sentinel1', 'tsx', 'radarsat2']
+            sar_path_names = ['sentinel1', 'tsx', 'radarsat2', 'nisar']
 
         nwp_model_names = ['Harmonie-Arome', 'ECMWF']
         if not nwp_model_path_names:
@@ -370,13 +372,13 @@ class UserSettings(object):
 
         """
 
-        try:
-            subprocess.call(snaphu_path)
+        # Accepts a full path to the executable or a program name on the system path.
+        if snaphu_path and shutil.which(snaphu_path):
             logging.info('Snaphu path found and added to RIPPL installation')
             self.settings['paths']['snaphu'] = snaphu_path
             return True
-        except Exception as e:
-            logging.warning('Snaphu path incorrect. The full RIPPL code will still work except the unwrapping. ' + str(e))
+        else:
+            logging.warning('Snaphu path incorrect. The full RIPPL code will still work except the unwrapping.')
             return False
 
     def load_settings(self):
@@ -400,6 +402,8 @@ class UserSettings(object):
             self.settings.setdefault('path_names', {}).setdefault('DEM', {})['OpenTopography'] = 'opentopography'
         if 'RADARSAT-2' not in self.settings.get('path_names', {}).get('SAR', {}):
             self.settings.setdefault('path_names', {}).setdefault('SAR', {})['RADARSAT-2'] = 'radarsat2'
+        if 'NISAR' not in self.settings.get('path_names', {}).get('SAR', {}):
+            self.settings.setdefault('path_names', {}).setdefault('SAR', {})['NISAR'] = 'nisar'
 
     def save_settings(self):
         """
@@ -407,7 +411,10 @@ class UserSettings(object):
 
         """
 
-        with open(self.settings_path, 'w', encoding='utf-8') as f:
+        # The file contains passwords, so only the owner may read and write it (no effect on Windows).
+        fd = os.open(self.settings_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
             json.dump(self.settings, f, ensure_ascii=False, indent=4)
+        os.chmod(self.settings_path, 0o600)
 
         logging.info('Settings saved to ' + self.settings_path)
